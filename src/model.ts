@@ -9,6 +9,10 @@ export type Finding = {
   related: string[];
   evidence: Evidence[];
   source: string;
+  reason?: string;
+  question?: string;
+  priority?: number;
+  sourceKind?: string;
 };
 export type Choice = {
   id: string;
@@ -26,6 +30,7 @@ export type Question = {
   evidence: Evidence[];
   dependency: string | null;
   status: string;
+  priority?: number;
 };
 export type Answer = { choice: string; custom: string; approved: boolean };
 export type Resolved = Answer & {
@@ -96,14 +101,17 @@ export function validModel(value: unknown): value is Model {
         (q) =>
           typeof q.title === "string" &&
           Array.isArray(q.options) &&
-          q.options.length === 4 &&
-          new Set(q.options.map((o) => o.id)).size === 4 &&
+          [0, 4].includes(q.options.length) &&
+          new Set(q.options.map((o) => o.id)).size === q.options.length &&
           q.options.every((o) => typeof o.label === "string") &&
           q.related?.length &&
           Array.isArray(q.evidence),
       ) &&
       x.findings.every(
-        (f) => typeof f.text === "string" && Array.isArray(f.evidence),
+        (f) => typeof f.text === "string" && Array.isArray(f.evidence) &&
+          f.evidence.every(e => Number.isInteger(e.start) && Number.isInteger(e.end) && e.start >= 0 && e.end > e.start && e.end <= Array.from(x.original).length && Array.from(x.original).slice(e.start, e.end).join("") === e.quote) &&
+          (!["Confirmed", "Unclear"].includes(f.kind) || f.evidence.length > 0) &&
+          (f.kind !== "Missing" || f.evidence.length === 0),
       ) &&
       x.sections.every(
         (s) => typeof s.title === "string" && typeof s.body === "string",

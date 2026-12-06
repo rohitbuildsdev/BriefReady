@@ -1,69 +1,60 @@
-# BriefReady V2
+# BriefReady — Round 2 proposal-aligned rebuild
 
-**Clarify before you create.** A project-discovery workspace for freelancers, agencies and small teams. Paste a client request, resolve its open decisions, then edit and export a project brief and execution prompt.
+**Clarify Before You Create.** This version preserves the uploaded BriefReady Studio design and uses the Round 1 proposal's evidence-linked workflow. It runs a React/TypeScript/Vite/Tailwind frontend and a deterministic Python/FastAPI/Pydantic backend. No external AI API or key is needed.
 
-## Run the downloaded project
+## Run locally on Windows
 
-Unzip the archive, open a terminal in the folder containing this README, and run:
+Requirements: Node.js 22+, npm and Python 3.11+. Extract the ZIP into a new folder and open it in VS Code. In the project root, open two terminals.
 
-```sh
-npm start
+Terminal 1:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Open **http://127.0.0.1:4173**. Node.js 22 or newer is required for this command. The archive includes the production build, so the command needs no package install, internet access, API key or billing account. If you have Python instead, `python -m http.server 4173 --bind 127.0.0.1 --directory dist` serves the same build. Use a localhost or HTTPS URL so browser workers, clipboard access and storage can function.
+Terminal 2 (same project root):
 
-## First session
-
-1. Paste a client message into **Project request**, or choose an editable example. **Analyse request** starts the on-device engine.
-2. Work through the contextual questions. Every question has four choices and an expandable evidence excerpt. The last choice accepts custom details or leaves the decision open.
-3. Use **Review now** at any point. Review original evidence alongside the decisions, follow any question back to its source, and record explicit client approval when applicable.
-4. Choose **Generate brief**. The 14 sections include an editable overview, requirements, exclusions, deliverables, unresolved questions and an execution prompt.
-5. Save individual edits, copy any section or the whole brief, or download the document as plain text. **Save brief** keeps a copy in the device archive.
-
-## How the engine works
-
-The same pure-Python engine runs inside a dedicated browser worker using a bundled Pyodide runtime, or through an optional FastAPI service. The default UI uses the worker. All font, image, runtime and application files are served from the same origin. The first analysis loads approximately 13 MiB of uncompressed runtime assets. Static hosting may compress or cache these files.
-
-The engine identifies English-language clauses, technical terms, modality and concrete project constraints. Each source-derived finding carries a verified half-open Unicode code-point span `[start, end)`. A finding can cite several spans. Missing decisions have no quotation. The questionnaire can still explain the original context that prompted a missing decision.
-
-Unresolved records carry a subject, source IDs, evidence, known scope, impact, constraints and candidate alternatives. Grammar frames compose their questions. A small vocabulary covers payment methods, booking confirmation, search coverage, notification channels and reports. Other rules cover deliverable scope, tentative features, visible design, ownership, timing, budget and sign-off. The project type labels the file and never selects a stored questionnaire.
-
-The resolver preserves open answers, traces explicit custom statements that settle other questions, and prunes obsolete dependent answers. Shared asset ownership can introduce one named handoff follow-up. Client approval requires an explicit action. A source-dependent section that you edit is marked **User-edited**; its original evidence remains available separately.
-
-## Limitations
-
-BriefReady uses deterministic English-language rules. Unfamiliar vocabulary, subtle negotiations, references to previous conversations and complex conditional instructions can require manual interpretation. Its output is a discovery draft. Review the source and the open decisions before treating it as an agreement. Separate account billing, external integrations and automatic client messaging are outside the product.
-
-The app retains a refreshable session in the current tab. Archiving is explicit and browser-profile-local. Private windows, browser cleanup and storage limits can remove local data. Download a copy to keep it independently. The browser build has no analytics, remote inference, application database or request-body transmission. A static host can see ordinary asset requests.
-
-## Develop or rebuild
-
-With Node.js 22+ and npm installed, run `npm ci` followed by `npm run develop` for the Vite development server, or `npm run build` for a production build. Dependency installation needs network access. The build copies the pinned Python runtime and engine into the static output. Deployment serves the `dist` directory.
-
-| Path | Responsibility |
-| --- | --- |
-| `engine/core.py` | Evidence extraction, classification, unresolved decisions, question composition, resolution and document assembly |
-| `api/app.py` | Optional FastAPI/Pydantic contracts and same-origin static hosting |
-| `public/discovery-worker.js` | Loads the bundled runtime and executes the engine off the UI thread |
-| `src/model.ts`, `src/engine.ts` | Reducer, validated response boundary, cancellation, copying and edited-document assembly |
-| `src/main.tsx`, `src/style.css` | Request editor, questionnaire, review, document editor, examples, local archive and responsive UI |
-| `tests/` | Python, API, frontend, accessibility and browser regression checks |
-
-## Optional Python API
-
-With Python 3.11+ and the included production build, install `python -m pip install -r requirements.txt`, then run `python -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --no-access-log`. This serves the website and API together. The website keeps its on-device behaviour. API clients may explicitly POST to `/api/analyse` and `/api/brief`. Both accept the same object:
-
-```json
-{"text":"Build a booking website for students.","answers":{}}
+```powershell
+npm ci
+npm run develop
 ```
 
-The result includes the immutable request, findings, decision records, questions, active answers, decisions covered by another answer, and generated sections for the brief endpoint. To answer a question, send its ID with a `choice` taken from that question’s options, optional `custom` text, and optional `approved` boolean. The API validates its input, limits body size, uses same-origin defaults and stores no request. An API call transmits its text to the service chosen by the caller.
+Open the Vite URL printed in terminal 2 (usually http://localhost:5173). The development server proxies `/api` to port 8000. Keep both terminals running. Do not use the old static-only hosting instructions: this version needs the FastAPI backend. `npm ci` and `pip install` require dependency downloads.
 
-## Verify
+## Workflow
 
-- Engine and API: `python -m pip install -r requirements-test.txt`, then `python -m pytest -q`.
-- UI and reducer: `npm ci`, then `npm test`.
-- Browser and axe: `npm run build`, `npx playwright install chromium`, then `npm run test:e2e`. The runner starts the production server or reuses one on port 4173. Desktop and mobile projects run the actual browser Python runtime.
-- Isolated CI can set `BRIEFREADY_TEST_STATIC=1` to fulfil same-origin file requests directly from the built directory. This exercises the same browser bundle and real WebAssembly engine. Intentional failure tests intercept individual assets or worker messages.
+1. Paste the original client request; the app preserves it verbatim.
+2. Select Analyse request. The API constructs classifications and a draft in one request. Review Confirmed, Unclear and Missing tabs, with original wording visible alongside. Exact code-point source spans accompany source-linked items. Missing decisions contain no evidence quotation and remain questions.
+3. Where appropriate, correct a source-linked classification. The application does not promote vague or conflicting words into confirmed scope automatically. Review scope risks and open decisions.
+4. Select Review draft. The eight sections include a cautious summary, confirmed statements, unclear wording, missing decisions, qualitative risk flags, deliverables checklist, prioritized client questions and original request.
+5. Edit any generated section; the original text remains read-only. Checklist and question rows may be removed or reordered. Questions have editable priority. Save section edits before copying. Copy the full brief or a single section, or download plain text. Saving to the browser archive is explicit; drafts are not persisted by default.
 
-See [Engineering decisions](docs/DECISIONS.md), [test results](docs/TEST_REPORT.md), [public deployment instructions](docs/DEPLOYMENT.md) and [third-party notices](public/licenses/NOTICE.txt).
+The application does not require a questionnaire, generate an execution prompt, estimate costs or contact clients. Rules are limited to English and common project phrasing, so all results need human review. User edits are identified as user-edited; they are not proof of client agreement.
+
+## Production build (local verification)
+
+Install frontend and Python dependencies as above, then run `npm run build`. Serve the built frontend and the API together:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn api.app:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+Open http://127.0.0.1:8000. Deploy behind HTTPS if hosting publicly; restrict origin and avoid content logging. The original static-only deployment guidance is superseded. Hosting costs/availability are not guaranteed.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
+.\.venv\Scripts\python.exe -m pytest -q
+npm test
+npm run build
+npx playwright install chromium
+```
+
+Start the production server on port 8000 and in PowerShell set `$env:BRIEFREADY_TEST_URL='http://127.0.0.1:8000'`, then `npm run test:e2e`.
+
+See `docs/TEST_REPORT.md` for current verified results and limitations. Legacy Python extraction and questionnaire regression tests remain to protect the underlying engine, but the current UI only calls `/api/proposal`. The legacy API routes are retained for backward compatibility, not used by the current product workflow.
+
+Privacy: request text is sent to the configured BriefReady backend. It is not sent to any external AI provider. The service has no database, and the interface does not automatically save drafts. Do not paste credentials or unauthorized confidential material. The source ZIP's `.env.local` is intentionally excluded.

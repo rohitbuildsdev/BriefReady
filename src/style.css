@@ -1783,3 +1783,14 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+/* Proposal-specific controls; the original design system is unchanged. */
+.proposal-aside { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.proposal-grid { align-items: start; }
+.proposal-tabs { flex-wrap: wrap; }
+.source-reference { max-height: 420px; overflow: auto; }
+.classification-control { display: inline-flex; gap: 8px; align-items: center; font-size: .8rem; color: var(--muted); }
+.classification-control select { background: #222820; color: #d9dfd4; border: 1px solid var(--line); border-radius: 5px; padding: 6px; max-width: 100%; }
+.structured-item .row { align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.structured-item .row > span { flex: 1 1 220px; overflow-wrap: anywhere; line-height: 1.6; }
+.structured-item .toolbar { flex-shrink: 0; }

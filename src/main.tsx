@@ -37,7 +37,6 @@ import {
 } from "lucide-react";
 import {
   asText,
-  compactAnswers,
   copyText,
   examples,
   lengthOf,
@@ -46,28 +45,19 @@ import {
   reducer,
   validState,
   validation,
-  type Answer,
+  type Finding,
   type Example,
-  type Model,
   type Page,
-  type Question,
   type Stage,
   type State,
 } from "./model";
 import { processRequest } from "./engine";
 import "./style.css";
 
-const SESSION = "briefready.session.v2",
-  ARCHIVE = "briefready.archive.v2";
+const SESSION = "briefready.session.proposal",
+  ARCHIVE = "briefready.archive.proposal";
 type Saved = { id: string; at: string; state: State };
-const readSession = () => {
-  try {
-    const val = JSON.parse(sessionStorage.getItem(SESSION) || "null");
-    return validState(val) ? val : newState();
-  } catch {
-    return newState();
-  }
-};
+const readSession = () => newState();
 const readArchive = (): Saved[] => {
   try {
     const value = JSON.parse(localStorage.getItem(ARCHIVE) || "[]");
@@ -87,30 +77,9 @@ const titles: Record<Page, string> = {
   guide: "Workspace guide",
 };
 const steps: { id: Stage; title: string; sub: string; icon: LucideIcon }[] = [
-  {
-    id: "request",
-    title: "Capture request",
-    sub: "Start with the client’s own words.",
-    icon: FilePenLine,
-  },
-  {
-    id: "questions",
-    title: "Clarify scope",
-    sub: "Resolve the details that matter.",
-    icon: SlidersHorizontal,
-  },
-  {
-    id: "review",
-    title: "Review decisions",
-    sub: "Check what’s agreed and open.",
-    icon: ListChecks,
-  },
-  {
-    id: "brief",
-    title: "Generate brief",
-    sub: "Edit, copy and export your brief.",
-    icon: FileCheck2,
-  },
+  { id: "request", title: "Capture request", sub: "Start with the client’s own words.", icon: FilePenLine },
+  { id: "review", title: "Analyse and classify", sub: "Review evidence and open decisions.", icon: ScanLine },
+  { id: "brief", title: "Review draft brief", sub: "Edit, verify, and copy your brief.", icon: FileCheck2 },
 ];
 const stageIndex = (s: Stage) => steps.findIndex((v) => v.id === s);
 function Brand() {
@@ -275,26 +244,6 @@ function WorkflowPanel({ s }: { s: State }) {
     </aside>
   );
 }
-function EvidenceList({ q }: { q: Question }) {
-  return (
-    <details className="evidence">
-      <summary>
-        <FileText size={15} />{" "}
-        {q.dependency ? "Source and previous decision" : "View source evidence"}
-        <ChevronDown size={15} />
-      </summary>
-      {q.dependency && <p>Follow-up to your answer about shared ownership.</p>}
-      {q.evidence.map((e, i) => (
-        <blockquote key={i}>
-          {e.quote}
-          <small>
-            Original request · characters {e.start}–{e.end}
-          </small>
-        </blockquote>
-      ))}
-    </details>
-  );
-}
 function App() {
   const [s, dispatch] = useReducer(reducer, undefined, readSession);
   const [page, setPage] = useState<Page>("workspace"),
@@ -311,27 +260,16 @@ function App() {
   } | null>(null);
   const [pick, setPick] = useState(false),
     [sectionId, setSectionId] = useState("overview");
-  const [edit, setEdit] = useState<string | null>(null),
-    [storageIssue, setStorageIssue] = useState(false);
-  const [reviewFilter, setReviewFilter] = useState("decisions");
+  const [edit, setEdit] = useState<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState("Confirmed");
   const editor = useRef<HTMLTextAreaElement>(null),
     main = useRef<HTMLElement>(null),
     processing = useRef(false);
-  const stage = s.stage,
-    model = s.model,
-    selected = model?.questions[Math.min(s.idx, model.questions.length - 1)];
+  const stage = s.stage, model = s.model;
   const sections = outputSections(s),
     viewSection = sections.find((x) => x.id === sectionId) ?? sections[0];
   const currentText = edit ?? viewSection?.body ?? "";
   const dirty = edit !== null && edit !== viewSection?.body;
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(SESSION, JSON.stringify(s));
-      setStorageIssue(false);
-    } catch {
-      setStorageIssue(true);
-    }
-  }, [s]);
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(""), 3500);
@@ -388,7 +326,7 @@ function App() {
     if (s.raw.trim() || edit !== null) {
       setDialog({
         title: "Replace the current request?",
-        body: "This starts a fresh discovery session. Briefs saved to the archive stay available.",
+        body: "This starts a fresh analysis session. Briefs saved to the archive stay available.",
         ok: "Replace request",
         action: fn,
       });
@@ -417,106 +355,44 @@ function App() {
     patch({ raw, model: null, answers: {}, edits: {}, idx: 0 });
     setErr("");
   }
-  async function handleEngine(
-    destination: Stage,
-    advance = false,
-    startIdx?: number,
-    resetEdits = false,
-  ) {
+  async function handleEngine(_destination: Stage, _advance = false, _startIdx?: number) {
     if (processing.current) return;
     const v = validation(s.raw);
-    if (v) {
-      setErr(v);
-      editor.current?.focus();
-      return;
-    }
-    setErr("");
-    setBusy(
-      destination === "brief"
-        ? "Preparing your brief…"
-        : "Analysing your request…",
-    );
-    processing.current = true;
+    if (v) { setErr(v); editor.current?.focus(); return; }
+    setErr(""); setBusy("Analysing your request…"); processing.current = true;
     try {
-      const result = await processRequest(
-        s.raw,
-        s.answers,
-        destination === "brief",
-        setBusy,
-      );
-      let next = destination;
-      let index = startIdx ?? s.idx;
-      if (destination === "questions" && !result.questions.length)
-        next = "review";
-      if (advance && selected) {
-        const oldIndex = result.questions.findIndex(
-          (q) => q.id === selected.id,
-        );
-        index = oldIndex + 1;
-        if (index >= result.questions.length) next = "review";
-      }
-      if (next === "brief") {
-        setSectionId("overview");
-        setEdit(null);
-      }
-      patch({
-        model: result,
-        stage: next,
-        answers: result.answers,
-        ...(next === "brief"
-          ? { generatedAnswers: JSON.stringify(compactAnswers(result.answers)) }
-          : {}),
-        ...(resetEdits ? { edits: {} } : {}),
-        idx: Math.max(0, Math.min(index, result.questions.length - 1)),
-      });
-      if (next !== stage || advance) {
-        window.scrollTo(0, 0);
-        requestAnimationFrame(() =>
-          document
-            .getElementById("stage-title")
-            ?.focus({ preventScroll: true }),
-        );
-      }
-    } catch (e) {
-      setErr(
-        e instanceof Error ? e.message : "Unable to finish. Please retry.",
-      );
-    } finally {
-      setBusy("");
-      processing.current = false;
-    }
+      const result = await processRequest(s.raw, {}, true, setBusy);
+      setReviewFilter("Confirmed"); setSectionId("overview"); setEdit(null);
+      patch({model:result, stage:"review", answers:{}, edits:{}, idx:0});
+      window.scrollTo(0,0);
+      requestAnimationFrame(() => document.getElementById("stage-title")?.focus({preventScroll:true}));
+    } catch (e) { setErr(e instanceof Error ? e.message : "Unable to finish. Please retry."); }
+    finally { setBusy(""); processing.current = false; }
   }
-  function generate() {
-    const signature = JSON.stringify(compactAnswers(s.answers));
-    if (Object.keys(s.edits).length && s.generatedAnswers !== signature) {
-      setDialog({
-        title: "Rebuild edited sections?",
-        body: "Your answers have changed. Generating a fresh brief replaces manual section edits with the updated decisions. Your previously archived copy stays available.",
-        ok: "Rebuild brief",
-        action: () => void handleEngine("brief", false, undefined, true),
-      });
-    } else void handleEngine("brief");
-  }
-  function answer(q: Question, change: Partial<Answer>) {
-    const prev = s.answers[q.id] ?? { choice: "", custom: "", approved: false };
-    dispatch({
-      type: "answer",
-      id: q.id,
-      answer: { ...prev, ...change, approved: change.approved ?? false },
-    });
-    // A dependent answer belongs only to the branch that introduced it.
-    if (change.choice && change.choice !== prev.choice && model) {
-      const next = {
-        ...s.answers,
-        [q.id]: { ...prev, ...change, approved: false },
+  function generate() { setSectionId("overview"); editStage("brief"); }
+  function reclassify(f: Finding, next: string) {
+    if (!model || next === f.kind || !f.evidence.length || !["Confirmed","Unclear"].includes(next)) return;
+    if (next === "Confirmed" && ["Open decision", "Vague wording"].includes(f.sourceKind ?? "")) { setErr("This wording does not establish a confirmed requirement. Record the clarification in the editable draft instead."); return; }
+    const apply = () => {
+      // User corrections remain separate from the original source and are never
+      // silently promoted into an engine-confirmed claim.
+      const revised = model.findings.map(v => v.id === f.id ? {...v, kind:next, reason:"User-reviewed classification. Verify against the original quotation.", question:next === "Unclear" ? `What should be clarified about “${v.text}”?` : "", source:"User-reviewed · original evidence retained"} : v);
+      const quote = (v: Finding) => "• " + (v.kind === "Confirmed" && v.sourceKind === "Preferred requirement" ? "[Stated preference] " : v.kind === "Confirmed" && v.sourceKind === "Explicit exclusion" ? "[Explicit exclusion] " : "") + v.text + "\n  " + v.evidence.map(e => `Source: “${e.quote}” [characters ${e.start}–${e.end}]`).join("\n  ") + (v.kind === "Unclear" ? "\n  " + v.reason : "") + (v.source.startsWith("User-reviewed") ? "\n  [User-reviewed classification]" : "");
+      const opened = revised.filter(v => v.kind !== "Confirmed").sort((a,b)=>(b.priority??50)-(a.priority??50));
+      const relevant = revised.filter(v => v.kind === "Confirmed");
+      const bodies: Record<string,string> = {
+        overview: `Project type (rule-based suggestion): ${model.projectType}\n\n${relevant.slice(0,5).map(v=>"• "+v.text).join("\n") || "Scope requires clarification."}\n\nDraft only — unresolved decisions require client review.`,
+        requirements: relevant.map(quote).join("\n\n") || "No confirmed items identified.",
+        unclear: revised.filter(v=>v.kind === "Unclear").map(quote).join("\n\n") || "No unclear items identified.",
+        risks: opened.map(v=>`• ${v.text}: ${v.reason}`).join("\n") || "No flags identified; review manually.",
+        questions: opened.map(v=>`[${(v.priority??50)>=75?"High":(v.priority??50)>=55?"Medium":"Low"} priority] ${v.question || v.text}`).join("\n") || "No questions identified.",
+        deliverables: relevant.filter(v=>["Confirmed requirement","Requested feature"].includes(v.sourceKind??"")).map(v=>"☐ [Source-linked candidate] "+v.text).concat(opened.filter(v=>(v.priority??50)>=70).map(v=>"☐ [Suggested — confirm] "+(v.question||v.text))).join("\n") || "☐ [Suggested — confirm] Agree the deliverables with the client.",
       };
-      for (const child of model.questions.filter(
-        (it) => it.dependency === q.id,
-      ))
-        delete next[child.id];
-      patch({ answers: next });
-    }
-    setErr("");
+      const edits = {...s.edits}; Object.keys(bodies).forEach(id=>delete edits[id]);
+      patch({model:{...model,findings:revised,sections:model.sections.map(v=>Object.hasOwn(bodies,v.id)?{...v,body:bodies[v.id],source:"User-reviewed · evidence-linked draft"}:v)},edits});
+      setToast("Classification updated.");
+    };
+    if (Object.keys(s.edits).length) setDialog({title:"Update affected draft sections?",body:"Reclassification regenerates the summary, classifications, risks, checklist and questions. Manual edits to those sections will be replaced.",ok:"Update classification",action:apply}); else apply();
   }
   function archive() {
     const item = { id: s.id, at: new Date().toISOString(), state: s };
@@ -567,9 +443,6 @@ function App() {
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 2500);
   }
-  const questionCount = model?.questions.length ?? 0;
-  const answered =
-    model?.questions.filter((q) => s.answers[q.id]?.choice).length ?? 0;
   function NavButton({
     target,
     label,
@@ -624,8 +497,8 @@ function App() {
           <Monitor size={20} />
         </span>
         <div>
-          <strong>Local workspace</strong>
-          <small>Personal device</small>
+          <strong>Brief workspace</strong>
+          <small>No account required</small>
         </div>
       </div>
     </>
@@ -669,16 +542,10 @@ function App() {
           </div>
           <div className="engine-pill">
             <span className="live-dot" />
-            Local engine
+            Rules engine
           </div>
         </header>
         <main id="main" tabIndex={-1} ref={main} className="main">
-          {storageIssue && (
-            <p className="notice">
-              Your browser can’t save the current session. Download the finished
-              brief before closing this tab.
-            </p>
-          )}
           {err && (
             <div role="alert" className="error">
               <Info size={16} />
@@ -714,7 +581,7 @@ function App() {
                       Brief workspace<span>.</span>
                     </h1>
                     <p>
-                      Turn a raw client request into a clear, build-ready brief.
+                      Turn a raw client request into an evidence-linked, editable draft brief.
                     </p>
                   </div>
                 </section>
@@ -765,11 +632,11 @@ function App() {
                         placeholder={
                           "e.g. “We need a modern website for our studio with a portfolio, a contact form, and a way for clients to book a call…”"
                         }
-                        aria-describedby="privacy count"
+                        aria-describedby="privacy count privacy-note"
                         onKeyDown={(e) => {
                           if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                             e.preventDefault();
-                            void handleEngine("questions", false, 0);
+                            void handleEngine("review", false, 0);
                           }
                         }}
                       />
@@ -799,15 +666,16 @@ function App() {
                           : "Approaching the 10,000-character limit."}
                       </p>
                     )}
+                    <p id="privacy-note" className="sub">Sent to the BriefReady analysis service. Do not paste passwords, tokens or unauthorised confidential information.</p>
                     <div className="capture-footer">
                       <span className="privacy" id="privacy">
                         <LockKeyhole size={14} />
-                        Private on this device
+                        Not saved by default
                       </span>
                       <button
                         className="btn primary"
                         disabled={!!busy}
-                        onClick={() => void handleEngine("questions", false, 0)}
+                        onClick={() => void handleEngine("review", false, 0)}
                       >
                         <ScanLine size={16} />
                         Analyse request
@@ -833,253 +701,37 @@ function App() {
                 </section>
               </>
             )}
-            {page === "workspace" &&
-              stage === "questions" &&
-              model &&
-              selected && (
-                <>
-                  <div className="page-title">
-                    <div className="eyebrow">
-                      <span />
-                      Guided discovery
-                    </div>
-                    <h1 id="stage-title" tabIndex={-1}>
-                      Clarify scope<span>.</span>
-                    </h1>
-                    <p>Choose the answer that best reflects the project.</p>
-                  </div>
-                  <div className="capture-grid question-layout">
-                    <section className="panel question">
-                      <div className="row between">
-                        <span className="eyebrow">
-                          Question {s.idx + 1} of {questionCount}
-                        </span>
-                        <span className="muted meta">{answered} answered</span>
-                      </div>
-                      <progress
-                        value={answered}
-                        max={questionCount}
-                        aria-label="Questions answered"
-                      />
-                      <h2>{selected.title}</h2>
-                      <p className="sub">{selected.reason}</p>
-                      <fieldset disabled={!!busy}>
-                        <legend className="sr-only">Choose one answer</legend>
-                        {selected.options.map((o, i) => (
-                          <label
-                            className={
-                              "choice " +
-                              (s.answers[selected.id]?.choice === o.id
-                                ? "chosen"
-                                : "")
-                            }
-                            key={selected.id + o.id}
-                          >
-                            <input
-                              type="radio"
-                              name={selected.id}
-                              value={o.id}
-                              checked={s.answers[selected.id]?.choice === o.id}
-                              onChange={() =>
-                                answer(selected, { choice: o.id, custom: "" })
-                              }
-                            />
-                            <span className="option-letter" aria-hidden="true">
-                              {String.fromCharCode(65 + i)}
-                            </span>
-                            <span>{o.label}</span>
-                            <span className="radio-dot" />
-                          </label>
-                        ))}
-                      </fieldset>
-                      {s.answers[selected.id]?.choice === "other" && (
-                        <label className="field">
-                          Custom details <small>(optional)</small>
-                          <textarea
-                            value={s.answers[selected.id]?.custom ?? ""}
-                            onChange={(e) => {
-                              if (lengthOf(e.target.value) <= 2000)
-                                answer(selected, { custom: e.target.value });
-                            }}
-                            placeholder="Leave blank to keep this decision open."
-                            disabled={!!busy}
-                          />
-                        </label>
-                      )}
-                      <EvidenceList q={selected} />
-                      <div className="action-row">
-                        <button
-                          className="btn ghost"
-                          disabled={!!busy}
-                          onClick={() =>
-                            s.idx
-                              ? editStage("questions", s.idx - 1)
-                              : editStage("request")
-                          }
-                        >
-                          Back
-                        </button>
-                        <button
-                          className="text-btn"
-                          disabled={!!busy}
-                          onClick={() => void handleEngine("review")}
-                        >
-                          Review now
-                        </button>
-                        <button
-                          className="btn primary"
-                          disabled={!!busy || !s.answers[selected.id]?.choice}
-                          onClick={() => void handleEngine("questions", true)}
-                        >
-                          {s.idx + 1 === questionCount
-                            ? "Review answers"
-                            : "Next question"}
-                        </button>
-                      </div>
-                    </section>
-                    <WorkflowPanel s={s} />
-                  </div>
-                </>
-              )}
             {page === "workspace" && stage === "review" && model && (
               <>
                 <div className="page-title">
-                  <div className="eyebrow">
-                    <span />
-                    Clarification review
-                  </div>
-                  <h1 id="stage-title" tabIndex={-1}>
-                    Review decisions<span>.</span>
-                  </h1>
-                  <p>
-                    Check the source, your clarifications and the questions
-                    still open.
-                  </p>
+                  <div className="eyebrow"><span /> Evidence-linked analysis</div>
+                  <h1 id="stage-title" tabIndex={-1}>Review requirements<span>.</span></h1>
+                  <p>Inspect what the client actually said, what is unclear, and what still needs a decision.</p>
                 </div>
-                <section className="panel wide-panel">
-                  <div className="review-top">
-                    <div>
-                      <span className="eyebrow">{model.projectType}</span>
-                      <h2>Discovery summary</h2>
+                <div className="capture-grid proposal-grid">
+                  <section className="panel wide-panel">
+                    <div className="review-top">
+                      <div><span className="eyebrow">{model.projectType}</span><h2>Request analysis</h2></div>
+                      <button className="btn primary" onClick={generate}><FileCheck2 size={16} /> Review draft</button>
                     </div>
-                    <button
-                      disabled={!!busy}
-                      className="btn primary"
-                      onClick={generate}
-                    >
-                      <FileCheck2 size={16} />
-                      Generate brief
-                    </button>
-                  </div>
-                  <div className="tabs">
-                    <button
-                      className={reviewFilter === "decisions" ? "on" : ""}
-                      onClick={() => setReviewFilter("decisions")}
-                    >
-                      Decisions ({questionCount})
-                    </button>
-                    <button
-                      className={reviewFilter === "source" ? "on" : ""}
-                      onClick={() => setReviewFilter("source")}
-                    >
-                      Original evidence
-                    </button>
-                  </div>
-                  {reviewFilter === "decisions" ? (
-                    <div>
-                      {Object.values(model.covered ?? {}).map((c) => (
-                        <div className="review-item" key={c.via + c.subject}>
-                          <span className="status green">
-                            Covered by another answer
-                          </span>
-                          <h3>{c.subject}</h3>
-                          <p>{c.value}</p>
-                          <button
-                            className="link-btn"
-                            onClick={() =>
-                              editStage(
-                                "questions",
-                                model.questions.findIndex(
-                                  (q) => q.id === c.via,
-                                ),
-                              )
-                            }
-                          >
-                            Review linked answer
-                          </button>
-                        </div>
-                      ))}
-                      {!questionCount && (
-                        <p className="sub">
-                          No clarification question was identified. Review the
-                          evidence and generate your brief.
-                        </p>
-                      )}
-                      {model.questions.map((q, i) => {
-                        const a = model.answers[q.id];
-                        return (
-                          <div className="review-item" key={q.id}>
-                            <div className="row between">
-                              <span
-                                className={
-                                  "status " + (a?.resolved ? "green" : "")
-                                }
-                              >
-                                {a?.resolved ? "Clarified" : "Open decision"}
-                              </span>
-                              <button
-                                className="link-btn"
-                                disabled={!!busy}
-                                onClick={() => editStage("questions", i)}
-                              >
-                                <Pencil size={13} />
-                                {a ? "Change answer" : "Answer"}
-                              </button>
-                            </div>
-                            <h3>{q.title}</h3>
-                            <p>{a?.value ?? "No answer recorded."}</p>
-                            {a?.resolved && (
-                              <label className="approval">
-                                <input
-                                  type="checkbox"
-                                  disabled={!!busy}
-                                  checked={!!s.answers[q.id]?.approved}
-                                  onChange={(e) =>
-                                    answer(q, { approved: e.target.checked })
-                                  }
-                                />
-                                Client confirmed this clarification
-                              </label>
-                            )}
-                            <EvidenceList q={q} />
-                          </div>
-                        );
-                      })}
+                    <div className="tabs proposal-tabs" aria-label="Classification filter">
+                      {["Confirmed","Unclear","Missing"].map(kind=><button key={kind} className={reviewFilter===kind?"on":""} aria-pressed={reviewFilter===kind} onClick={()=>setReviewFilter(kind)}>{kind} ({model.findings.filter(f=>f.kind===kind).length})</button>)}
                     </div>
-                  ) : (
-                    <div>
-                      <p className="sub">
-                        Client wording is preserved with verified character
-                        offsets.
-                      </p>
-                      {model.findings
-                        .filter((f) => f.evidence.length > 0)
-                        .map((f) => (
-                          <div key={f.id} className="review-item">
-                            <span className="status">{f.kind}</span>
-                            {f.evidence.map((e, i) => (
-                              <blockquote key={i}>
-                                {e.quote}
-                                <small>
-                                  Characters {e.start}–{e.end}
-                                </small>
-                              </blockquote>
-                            ))}
-                          </div>
-                        ))}
-                    </div>
-                  )}
-                </section>
+                    <p className="sub">{reviewFilter==="Confirmed"?"Explicit source statements, including stated preferences and exclusions. These are not client approval of a final scope.":reviewFilter==="Unclear"?"Quoted wording, conflicts and decisions that need clarification.":"Relevant decisions absent from the request. These are questions, not requirements."}</p>
+                    {model.findings.filter(f=>f.kind===reviewFilter).length===0 && <p className="sub">No items identified in this category. Check the original request manually.</p>}
+                    {model.findings.filter(f=>f.kind===reviewFilter).map(f=><article className="review-item" key={f.id}>
+                      <div className="row between"><span className={"status "+(f.kind==="Confirmed"?"green":"")}>{f.kind}{f.sourceKind && f.kind==="Confirmed"?` · ${f.sourceKind}`:""}</span>
+                        {!!f.evidence.length && <label className="classification-control"><span className="sr-only">Change classification for {f.text}</span><select value={f.kind} onChange={e=>reclassify(f,e.target.value)}><option>Confirmed</option><option>Unclear</option></select></label>}
+                      </div>
+                      <h3>{f.text}</h3>
+                      {f.kind!=="Confirmed" && <><p>{f.reason}</p>{f.question && f.question!==f.text && <p><strong>Clarify:</strong> {f.question}</p>}</>}
+                      {f.source.startsWith("User-reviewed") && <p className="sub">User-reviewed classification</p>}
+                      {f.evidence.map((e,i)=><blockquote key={i}>{e.quote}<small>Original request · characters {e.start}–{e.end}</small></blockquote>)}
+                    </article>)}
+                    <div className="action-row"><button className="btn ghost" onClick={()=>editStage("request")}>Back to request</button><button className="btn primary" onClick={generate}>Review draft</button></div>
+                  </section>
+                  <div className="proposal-aside"><WorkflowPanel s={s}/><section className="panel wide-panel"><div className="panel-heading"><span className="heading-icon small"><FileText size={18}/></span><h2>Original request</h2></div><div className="paper-body source-reference">{model.original}</div><small className="muted">Unchanged source · read only</small></section></div>
+                </div>
               </>
             )}
             {page === "workspace" &&
@@ -1190,6 +842,18 @@ function App() {
                           </button>
                         )}
                       </div>
+                      {edit === null && ["deliverables","questions"].includes(viewSection.id) && (
+                        <div className="structured-list" aria-label={viewSection.title}>
+                          {viewSection.body.split("\n").filter(Boolean).map((line,i,lines)=>{
+                            const update = (next:string[])=>patch({edits:{...s.edits,[viewSection.id]:next.join("\n")}});
+                            const move = (offset:number)=>{const next=[...lines]; [next[i],next[i+offset]]=[next[i+offset],next[i]];update(next);};
+                            return <div key={i} className="review-item structured-item"><div className="row between"><span>{line}</span><div className="toolbar"><button className="btn ghost small-btn" aria-label={`Move item ${i+1} up`} disabled={i===0} onClick={()=>move(-1)}>↑</button><button className="btn ghost small-btn" aria-label={`Move item ${i+1} down`} disabled={i===lines.length-1} onClick={()=>move(1)}>↓</button><button className="btn ghost small-btn" aria-label={`Remove item ${i+1}`} onClick={()=>update(lines.filter((_,j)=>j!==i))}><Trash2 size={14}/></button></div></div>
+                            {viewSection.id==="questions" && /^\[(High|Medium|Low) priority\]/.test(line) && <label className="classification-control">Priority <select value={line.match(/^\[(High|Medium|Low) priority\]/)?.[1]} onChange={e=>update(lines.map((v,j)=>j===i?v.replace(/^\[(High|Medium|Low) priority\]/,`[${e.target.value} priority]`):v))}><option>High</option><option>Medium</option><option>Low</option></select></label>}
+                            {viewSection.id==="deliverables" && /^[☐☑]/.test(line) && <label className="approval"><input type="checkbox" checked={line.startsWith("☑")} onChange={e=>update(lines.map((v,j)=>j===i?(e.target.checked?"☑":"☐")+v.slice(1):v))}/> Mark reviewed</label>}
+                            </div>;
+                          })}
+                        </div>
+                      )}
                       {edit !== null ? (
                         <div>
                           <label className="field">
@@ -1228,9 +892,9 @@ function App() {
                           </div>
                         </div>
                       ) : (
-                        <div className="paper-body">{viewSection.body}</div>
+                        ["deliverables","questions"].includes(viewSection.id) ? null : <div className="paper-body">{viewSection.body}</div>
                       )}
-                      {viewSection.id === "requirements" && (
+                      {["requirements", "unclear"].includes(viewSection.id) && (
                         <details className="evidence">
                           <summary>
                             <LockKeyhole size={14} />
@@ -1258,7 +922,7 @@ function App() {
                           onClick={() => editStage("review")}
                         >
                           <ListChecks size={15} />
-                          Review answers
+                          Review classifications
                         </button>
                         <button className="link-btn" onClick={reset}>
                           <Plus size={15} />
@@ -1375,11 +1039,11 @@ function App() {
                   {[
                     [
                       "How discovery works",
-                      "Paste a client message. The local, rule-based engine finds scope signals, contradictory wording and missing decisions in English. Each question uses details from your request. Complex or unusual phrasing may need manual review.",
+                      "Paste a client message. The rule-based engine separates confirmed statements, unclear wording and missing decisions. Compare the evidence with the unchanged source. Complex or unusual phrasing may need manual review.",
                     ],
                     [
-                      "Answering and approval",
-                      "Pick one of four choices. “Other / not decided yet” accepts an optional custom answer. Open the review at any time. Mark “Client confirmed” only when the client has explicitly agreed.",
+                      "Classification and clarification",
+                      "Review the three categories and correct source-linked classifications where necessary. Missing decisions are not facts. Edit the prioritized client questions in the draft and ask the client before committing to scope.",
                     ],
                     [
                       "Working with the brief",
@@ -1387,7 +1051,7 @@ function App() {
                     ],
                     [
                       "Privacy and storage",
-                      "Analysis runs on your device. The first analysis downloads the local engine assets. The active session is saved in this tab for refresh. “Save brief” stores an archive copy in this browser profile, where you can remove it. No request text is sent for analysis.",
+                      "The request is sent to the BriefReady FastAPI service for rule-based analysis. No third-party AI or integrations are used. Do not paste credentials or unauthorized confidential information. Drafts are not saved automatically. Save brief stores an optional local archive copy, which you can remove.",
                     ],
                   ].map(([h, p]) => (
                     <div key={h}>

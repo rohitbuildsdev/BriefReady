@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/prepare.mjs && tsc --noEmit && vite build",
-    "develop": "node scripts/prepare.mjs && vite --host 127.0.0.1",
-    "start": "node scripts/serve.mjs",
+    "build": "tsc --noEmit && vite build",
+    "develop": "vite --host 127.0.0.1",
+    "start": "python -m uvicorn api.app:app --host 127.0.0.1 --port 4173 --no-access-log",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },

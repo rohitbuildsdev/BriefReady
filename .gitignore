@@ -6,3 +6,6 @@ __pycache__/
 test-results/
 playwright-report/
 public/runtime/
+
+.vercel
+.env*

@@ -1176,3 +1176,115 @@ def run(text, answers=None, generate=False):
         "covered": covered,
         "sections": sections,
     }
+
+
+# Round 2 proposal workflow. Reuse the established extractor, but do not
+# require questionnaire answers or synthesize an execution prompt.
+def proposal_run(text):
+    model = analyse(text)
+    findings = model["findings"]
+    decisions = model["decisions"]
+    original = [f for f in findings if not f["related"] and f["evidence"]]
+    rows = []
+    conflict_ids = {i for f in findings if f["kind"] in {"Definite conflict", "Possible conflict"} for i in f["related"]}
+    questions = []
+    risks = []
+
+    def add(kind, label, evidence, reason, question_text="", priority=50, related=(), source_kind=""):
+        item = make_finding(kind, label, evidence, related=related)
+        item.update(reason=reason, question=question_text, priority=priority, sourceKind=source_kind)
+        if not any(r["kind"] == kind and r["text"].casefold() == label.casefold() and r["evidence"] == evidence for r in rows):
+            rows.append(item)
+        return item
+
+    for f in original:
+        kind = f["kind"]
+        if kind == "Tentative requirement":
+            continue  # represented by its linked decision below
+        if f["id"] in conflict_ids:
+            continue  # contradictory statements are not presented as agreed scope
+        if not re.search(r"[A-Za-z]{2,}", f["text"]):
+            continue
+        if kind == "Client statement" and not f["fields"]:
+            add("Unclear", f["text"], f["evidence"], "The statement does not identify a reliable requirement or decision.", "What project requirement does this statement describe?", 65, source_kind=kind)
+            continue
+        # Separate explicit wording from unquantified descriptors. Keep the
+        # exact quotation as evidence, rather than fabricating a new quote.
+        label = f["text"]
+        if kind != "Explicit exclusion":
+            label = re.sub(SUBJECTIVE, "", label, flags=re.I)
+            label = re.sub(r"\s+([,.!?])", r"\1", label)
+            label = re.sub(r"\s{2,}", " ", label).strip(" ,")
+            label = re.sub(r",\s*,", ",", label)
+            label = re.sub(r"\ba\s*,?\s+(?=app|online|e-commerce)", "an ", label, flags=re.I)
+            label = re.sub(r"\ban\s*,?\s+(?=website)", "a ", label, flags=re.I)
+        incomplete = bool(re.search(r"\b(?:should be|must be|needs to be|make it|be|is|are|look|feel|a|an|the)[.!?]*$", label, re.I))
+        if re.search(r"[A-Za-z]{2,}", label) and not incomplete:
+            add("Confirmed", label, f["evidence"], "Explicit source statement; preferences remain preferences and exclusions remain exclusions.", source_kind=kind)
+        # Capture every vague term, not only the first one for each slot.
+        if kind != "Explicit exclusion":
+            for match in re.finditer(SUBJECTIVE, f["text"], re.I):
+                word = match.group()
+                timing = word.casefold() in {"quickly", "soon", "asap"}
+                if re.search(r"\b(means|defined as|specifically)\b", f["text"], re.I):
+                    continue
+                e = span(text, f["evidence"][0]["start"] + match.start(), f["evidence"][0]["start"] + match.end())
+                add("Unclear", word, [e], "The expression lacks a measurable definition.", f'What {"delivery date" if timing else "specific criteria or reference"} should “{word}” mean for this project?', 81 if timing else 65, [f["id"]], "Vague wording")
+
+    lookup = {f["id"]: f for f in findings}
+    for d in decisions:
+        linked = [lookup[i] for i in d["related"] if i in lookup]
+        if d["id"] in {"timing", "design"} and any(f["kind"] == "Unclear wording" for f in linked):
+            continue  # already represented by exact individual terms
+        missing = any(f["kind"] == "Missing decision" for f in linked)
+        q = question(d, model["projectType"])
+        add("Missing" if missing else "Unclear", q["title"] if missing else d["subject"], [] if missing else d["evidence"], d["impact"], q["title"], d["priority"], d["related"], "Open decision")
+
+    # Context-aware gaps for typical digital builds. Do not prescribe values.
+    combined = " ".join(f["text"] for f in original if f["kind"] not in {"Explicit exclusion", "Tentative requirement"})
+    if model["projectType"] in {"Website", "E-commerce", "Booking or service platform", "Mobile application", "Web application / SaaS"}:
+        gaps = [
+            ("audience", r"\b(audience|target users|for (?:our |college )?(?:students|customers|clients|staff|users|teams|patients|shoppers))\b", "Who are the intended users?", "Audience affects the scope and usability.", 55),
+            ("assets", r"\b(provid\w*|suppl\w*|writ\w*|creat\w*)\b.{0,40}\b(content|copy|photos?|images?|assets?)\b|\b(content|copy|photos?|images?|assets?)\b.{0,40}\b(provided|supplied|written)\b", "Who will supply the content and assets?", "Unassigned content ownership can delay delivery.", 61),
+            ("timing", r"\b(deadline|delivery date|due|within|by next|by \d|\d+ (?:days?|weeks?|months?)|quickly|asap|soon)\b", "What delivery date should be agreed?", "No delivery date is specified.", 78),
+            ("budget", r"\b(budget|cost|affordable|cheap|free|rupees)\b|[₹$€£]", "What budget or spending limit should be agreed?", "Budget can change feasible scope.", 52),
+        ]
+        for tag, pattern, title, why, priority in gaps:
+            if not has(pattern, combined) and not any(d["id"] == tag for d in decisions):
+                add("Missing", title, [], why, title, priority)
+    if not rows:
+        add("Missing", "What project or deliverable is being requested?", [], "Insufficient context for reliable extraction.", "What project or deliverable is being requested?", 90)
+    for f in rows:
+        if f["kind"] != "Confirmed":
+            if not f["question"]:
+                f["question"] = "What should be clarified about " + f["text"] + "?"
+            questions.append({"id": f["id"], "subject": f["text"], "title": f["question"], "reason": f["reason"], "priority": f["priority"], "related": [f["id"]], "evidence": f["evidence"], "dependency": None, "projectType": model["projectType"], "status": "Open", "options": []})
+            risks.append(f)
+    questions.sort(key=lambda q: -q["priority"])
+    risks.sort(key=lambda f: -f["priority"])
+    for f in rows:
+        if f["kind"] in {"Confirmed", "Unclear"} and not f["evidence"]:
+            raise ValueError("Source-linked classification needs evidence.")
+        if f["kind"] == "Missing" and f["evidence"]:
+            raise ValueError("Missing decisions cannot have evidence.")
+    check_evidence(text, rows)
+    def show(f):
+        evidence = "\n".join(f'  Source: “{e["quote"]}” [characters {e["start"]}–{e["end"]}]' for e in f["evidence"])
+        return "• " + (("[Stated preference] " if f["sourceKind"] == "Preferred requirement" else "[Explicit exclusion] " if f["sourceKind"] == "Explicit exclusion" else "") if f["kind"] == "Confirmed" else "") + f["text"] + ("\n" + evidence if evidence else "") + ("\n  " + f["reason"] if f["kind"] != "Confirmed" else "")
+    def group(kind):
+        return "\n\n".join(show(f) for f in rows if f["kind"] == kind) or "No items identified by the rules. Review the source manually."
+    confirmed = [f for f in rows if f["kind"] == "Confirmed"]
+    explicit = [f for f in confirmed if f["sourceKind"] in POSITIVE and f["sourceKind"] != "Preferred requirement"]
+    checklist = ["☐ [Source-linked candidate] " + f["text"] for f in explicit]
+    checklist += ["☐ [Suggested — confirm] " + f["question"] for f in risks if f["priority"] >= 70]
+    sections = [
+        section("overview", "Draft project summary", "Project type (rule-based suggestion): " + model["projectType"] + "\n\n" + ("\n".join("• " + f["text"] for f in confirmed[:5]) or "The request does not establish a reliable scope.") + "\n\nDraft only — unresolved decisions require client review.", "Draft · human review required"),
+        section("requirements", "Confirmed requirements", group("Confirmed")),
+        section("unclear", "Unclear wording", group("Unclear")),
+        section("missing", "Missing decisions", group("Missing"), SUGGESTION),
+        section("risks", "Scope-risk flags", "\n".join(f'• {f["text"]}: {f["reason"]}' for f in risks) or "No rule-based flags identified; not a guarantee of complete scope.", SUGGESTION),
+        section("deliverables", "Deliverables checklist", "\n".join(checklist) or "☐ [Suggested — confirm] Agree the deliverables with the client.", "Source-linked candidates and suggestions"),
+        section("questions", "Client clarification questions", "\n".join(f'[{"High" if q["priority"] >= 75 else "Medium" if q["priority"] >= 55 else "Low"} priority] {q["title"]}' for q in questions) or "No questions identified; review the source manually.", SUGGESTION),
+        section("original", "Original request", text, ORIGINAL),
+    ]
+    return {**model, "findings": rows, "questions": questions, "answers": {}, "covered": {}, "sections": sections}

@@ -4,8 +4,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from engine.core import run, validate
+from engine.core import run, validate, proposal_run
 
 
 class InputAnswer(BaseModel):
@@ -41,6 +42,10 @@ class Finding(BaseModel):
     fields: list[str]
     related: list[str]
     source: str
+    reason: str = ""
+    question: str = ""
+    priority: int = 50
+    sourceKind: str = ""
 
 
 class Option(BaseModel):
@@ -55,7 +60,7 @@ class Question(BaseModel):
     subject: str
     title: str
     reason: str
-    options: list[Option] = Field(min_length=4, max_length=4)
+    options: list[Option] = Field(max_length=4)
     related: list[str] = Field(min_length=1)
     evidence: list[Evidence]
     priority: int
@@ -122,6 +127,19 @@ class BodyLimit:
 
 app.add_middleware(BodyLimit)
 
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request, exc):
+    return JSONResponse({"detail": "Invalid request. Enter 1–10,000 characters of project text."}, status_code=422)
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 def handle(data, generate):
     try:
@@ -140,6 +158,14 @@ def analyse_request(data: RequestModel):
 @app.post("/api/brief", response_model=Output)
 def build_brief(data: RequestModel):
     return handle(data, True)
+
+
+@app.post("/api/proposal", response_model=Output)
+def proposal(data: RequestModel):
+    try:
+        return proposal_run(data.text)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 root = Path(__file__).resolve().parents[1] / "dist"
