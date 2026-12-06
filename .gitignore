@@ -1,0 +1,8 @@
+node_modules/
+.sites-runtime/
+.pytest_cache/
+__pycache__/
+.venv/
+test-results/
+playwright-report/
+public/runtime/
